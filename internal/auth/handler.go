@@ -2,7 +2,9 @@ package auth
 
 import (
 	"errors"
+	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -76,7 +78,19 @@ func (s *Service) VerifyOTPHandler(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"token": token})
+	csrfToken, err := generateCSRFToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create session"})
+		return
+	}
+
+	c.SetSameSite(http.SameSiteNoneMode)
+	c.SetCookie("csrf_token", csrfToken, int(sessionTTL.Seconds()), "/", "", true, false)
+	//																				^httpOnly=false
+	c.SetCookie("session_token", token, int(sessionTTL.Seconds()), "/", "", true, true)
+	//																		^secure ^httpOnly
+
+	c.JSON(http.StatusOK, gin.H{"user_id": userID})
 }
 
 type UpdateUsernameRequest struct {
@@ -114,4 +128,51 @@ func (s *Service) CreateWSTicketHandler(c *gin.Context, userID string) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"ticket": ticket})
+}
+
+func (s *Service) SearchUsersHandler(c *gin.Context, requesterID string) {
+	q := c.Query("q")
+
+	limit := defaultSearchLimit
+	if l := c.Query("limit"); l != "" {
+		parsed, err := strconv.Atoi(l)
+		if err != nil || parsed <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid limit"})
+			return
+		}
+		limit = parsed
+	}
+
+	users, err := s.SearchUsers(c.Request.Context(), requesterID, q, limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	c.JSON(http.StatusOK, users)
+}
+
+func (s *Service) GetProfileHandler(c *gin.Context, userID string) {
+	profile, err := s.GetUserProfile(c.Request.Context(), userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	c.JSON(http.StatusOK, profile)
+}
+
+func (s *Service) LogoutHandler(c *gin.Context) {
+	token, err := c.Cookie("session_token")
+	if err == nil && token != "" {
+		if delErr := s.DeleteSession(c.Request.Context(), token); delErr != nil {
+			log.Printf("failed to delete session during logout: %v", delErr)
+		}
+	}
+
+	c.SetSameSite(http.SameSiteNoneMode)
+	c.SetCookie("session_token", "", -1, "/", "", true, true)
+	c.SetCookie("csrf_token", "", -1, "/", "", true, false)
+
+	c.JSON(http.StatusOK, gin.H{"message": "logged out"})
 }

@@ -2,3 +2,6 @@
 nexlink
 *.exe
 .DS_Store
+server
+web/
+.env*

@@ -40,16 +40,17 @@ func (s *Service) GetParticipants(ctx context.Context, conversationID string) ([
 	return participantIDs, rows.Err()
 }
 
-func (s *Service) SaveMessage(ctx context.Context, conversationID, senderID, content string) (string, error) {
+func (s *Service) SaveMessage(ctx context.Context, conversationID, senderID, content string) (string, time.Time, error) {
 	var messageID string
+	var createdAt time.Time
 	err := s.db.QueryRow(ctx,
-		`INSERT INTO messages (conversation_id, sender_id, content) VALUES ($1, $2, $3) RETURNING message_id`,
+		`INSERT INTO messages (conversation_id, sender_id, content) VALUES ($1, $2, $3) RETURNING message_id, created_at`,
 		conversationID, senderID, content,
-	).Scan(&messageID)
+	).Scan(&messageID, &createdAt)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	return messageID, nil
+	return messageID, createdAt, nil
 }
 
 var ErrNotParticipant = errors.New("user is not a participant in this conversation")
@@ -212,20 +213,26 @@ func (s *Service) CreateConversation(ctx context.Context, convType string, name 
 	}, nil
 }
 
+// get conversation where user is a part of it
+
 type ConversationSummary struct {
 	ConversationID string    `json:"conversation_id"`
 	Type           string    `json:"type"`
 	Name           *string   `json:"name"`
 	CreatedAt      time.Time `json:"created_at"`
+	OtherUserID    *string   `json:"other_user_id"`
+	OtherUserName  *string   `json:"other_user_name"`
 }
-
-// get conversation where user is a part of it
 
 func (s *Service) GetUserConversations(ctx context.Context, userID string) ([]ConversationSummary, error) {
 	rows, err := s.db.Query(ctx,
-		`SELECT c.conversation_id, c.type, c.name, c.created_at
+		`SELECT c.conversation_id, c.type, c.name, c.created_at,
+		        other.user_id, other.user_name
 		 FROM conversations c
 		 JOIN participants p ON p.conversation_id = c.conversation_id
+		 LEFT JOIN participants op ON op.conversation_id = c.conversation_id
+		      AND op.user_id != $1 AND c.type = 'direct'
+		 LEFT JOIN users other ON other.user_id = op.user_id
 		 WHERE p.user_id = $1
 		 ORDER BY c.created_at DESC`,
 		userID,
@@ -238,7 +245,10 @@ func (s *Service) GetUserConversations(ctx context.Context, userID string) ([]Co
 	conversations := []ConversationSummary{}
 	for rows.Next() {
 		var conv ConversationSummary
-		if err := rows.Scan(&conv.ConversationID, &conv.Type, &conv.Name, &conv.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&conv.ConversationID, &conv.Type, &conv.Name, &conv.CreatedAt,
+			&conv.OtherUserID, &conv.OtherUserName,
+		); err != nil {
 			return nil, err
 		}
 		conversations = append(conversations, conv)

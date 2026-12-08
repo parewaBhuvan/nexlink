@@ -193,3 +193,4 @@ func (s *Service) GetConversationParticipantsHandler(c *gin.Context, userID stri
 	}
 	c.JSON(http.StatusOK, gin.H{"participants": participants})
 }
+

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -83,12 +84,21 @@ func (c *Connection) ReadPump() {
 			continue
 		}
 
-		if _, err := c.Svc.SaveMessage(ctx, msg.ConversationID, c.UserID, msg.Content); err != nil {
+		messageID, createdAt, err := c.Svc.SaveMessage(ctx, msg.ConversationID, c.UserID, msg.Content)
+		if err != nil {
 			log.Printf("failed to save message: %v", err)
 			continue
 		}
 
-		outboundPayload, err := json.Marshal(msg)
+		outbound := OutboundChatMessage{
+			MessageID:      messageID,
+			ConversationID: msg.ConversationID,
+			SenderID:       c.UserID,
+			Content:        msg.Content,
+			CreatedAt:      createdAt.Format(time.RFC3339),
+		}
+
+		outboundPayload, err := json.Marshal(outbound)
 		if err != nil {
 			log.Printf("failed to marshal outbound message: %v", err)
 			continue
@@ -110,4 +120,12 @@ func (c *Connection) WritePump() {
 			return
 		}
 	}
+}
+
+type OutboundChatMessage struct {
+	MessageID      string `json:"message_id"`
+	ConversationID string `json:"conversation_id"`
+	SenderID       string `json:"sender_id"`
+	Content        string `json:"content"`
+	CreatedAt      string `json:"created_at"`
 }

@@ -121,10 +121,38 @@ func (s *Service) GetOrCreateUser(ctx context.Context, mobile string) (string, e
 	return userID, nil
 }
 
+type UserProfile struct {
+	UserID     string    `json:"user_id"`
+	UserName   *string   `json:"user_name"`
+	UserMobile string    `json:"user_mobile"`
+	UserEmail  *string   `json:"user_email"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+func (s *Service) GetUserProfile(ctx context.Context, userID string) (*UserProfile, error) {
+	var u UserProfile
+	err := s.db.QueryRow(ctx,
+		`SELECT user_id, user_name, user_mobile, user_email, created_at FROM users WHERE user_id = $1`,
+		userID,
+	).Scan(&u.UserID, &u.UserName, &u.UserMobile, &u.UserEmail, &u.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+
 const sessionTTL = 3 * 24 * time.Hour
 
 var ErrSessionNotFound = errors.New("session not found or expired")
 
+func generateCSRFToken() (string, error) {
+	tokenBytes := make([]byte, 32)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(tokenBytes), nil
+}
 func (s *Service) CreateSession(ctx context.Context, userID string) (string, error) {
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -152,6 +180,11 @@ func (s *Service) GetSession(ctx context.Context, token string) (string, error) 
 	}
 
 	return userID, nil
+}
+
+func (s *Service) DeleteSession(ctx context.Context, token string) error {
+	sessionKey := fmt.Sprintf("session:%s", token)
+	return s.redis.Del(ctx, sessionKey).Err()
 }
 
 var (
@@ -251,4 +284,48 @@ func (s *Service) ConsumeWSTicket(ctx context.Context, ticket string) (string, e
 	}
 
 	return userID, nil
+}
+
+
+type SearchedUser struct {
+	UserID     string  `json:"user_id"`
+	UserName   *string `json:"user_name"`
+	UserMobile string  `json:"user_mobile"`
+}
+
+const (
+	defaultSearchLimit = 20
+	maxSearchLimit      = 50
+)
+
+func (s *Service) SearchUsers(ctx context.Context, requesterID, query string, limit int) ([]SearchedUser, error) {
+	if limit <= 0 || limit > maxSearchLimit {
+		limit = defaultSearchLimit
+	}
+
+	rows, err := s.db.Query(ctx,
+		`SELECT user_id, user_name, user_mobile FROM users
+		 WHERE user_id != $1
+		   AND (user_name ILIKE '%' || $2 || '%' OR user_mobile LIKE $2 || '%')
+		 LIMIT $3`,
+		requesterID, query, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	users := []SearchedUser{}
+	for rows.Next() {
+		var u SearchedUser
+		if err := rows.Scan(&u.UserID, &u.UserName, &u.UserMobile); err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return users, nil
 }
